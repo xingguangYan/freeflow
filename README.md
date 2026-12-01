@@ -17,26 +17,15 @@ Freeflow drives **your own accounts** through browser automation. It cracks noth
 
 ---
 
-## Latest release: v1.9.8
+## Latest release: v1.9.9
 
-**v1.9.8 highlights**
+**v1.9.9 highlights**
 
-- **Public web edition**: the web UI is now a real public site anyone can open — <https://xingguangyan.github.io/freeflow/> (auto-deployed from every release tag). It keeps working in **standalone mode** for first-time visitors (write, browser-local drafts, export Markdown/HTML) and switches to full publishing the moment you point it at your own desktop engine. A ready-to-upload ModelScope Space wrapper is included under `modelspace/` for a China-hosted mirror
-- **Website flow**: landing hero with a "how to use" guide, engine-connection bar with status, standalone/connected mode badge
-
-- **Cross-platform image garbling fixed**: pasted images used to show up as broken pictures or a wall of base64 letters on several platforms. Two-layer cleanup now: Markdown payloads strip `data:` / local image links (`sanitizeMdImages`), and after filling, a page-wide scan (`fixImageLinks`, main document + every iframe) replaces any `<img>` still pointing at a local path or `data:` URI with a placeholder — with an explicit warning so you can re-upload manually
-- **v1.9.5 carried over**: DOM-state login polling (no fixed 5s wait), rewritten adapters for Tencent Cloud / Huawei Cloud / 51CTO / Aliyun editors (Monaco `div.cm-content`, iframe `body[contenteditable]`, plain textarea), externalized selector configs under `platforms/*.json`, read-back verification after publishing
-- **Business inquiries entry**: a "Business inquiries" block in the sidebar with two `mailto:` links
-- **README / Release policy**: README keeps only the current release notes, install & usage, and business contact; all older release notes live in [Releases](https://github.com/xingguangYan/freeflow/releases)
-
-**v1.9.7 highlights**
-
-- **Cloud platform login false-positive fixed (the big one)**: Tencent Cloud / Aliyun / 51CTO / Huawei Cloud used to see the login window close before you finished logging in. Root cause: their `loggedInUrl` pattern also matched the login page itself, so the very first polling tick declared success. Login detection is now layered — auth-path URLs are rejected outright; the target editor's key elements (`loginSuccessSelectors`) are the strongest positive signal; a `loggedInUrl` match only counts when the page's "Log in" entry button is gone; user-chrome signals (avatar / log-out) come next; the cookie fallback now requires **every** declared cookie (a WAF session cookie alone no longer counts). Login pages now point at the real auth pages (`cloud.tencent.com/login`, `account.aliyun.com/login/login.htm`, `blog.51cto.com/login`)
-- **New web edition**: open `http://<desktop-IP>:8917/web` from any browser on the same network — full one-click publishing UI with local image upload (drag & drop cover, insert images into the body), drafts, publish scheduling, live publish log, i18n (Chinese/English) and five themes. Alipay donation QR and business contact included
-- **Publish login flow**: publishing now uses the DOM-state login waiter that opens a separate detection tab and closes it the moment login is detected, instead of reusing the publish window
-- Regression: 13 new login-detection tests (`tools/test-login.js`); full suite green
-
-![Web edition](docs/web-selected.png)
+- **Rich-text garbling fixed at the root (the big one)**: published articles used to carry literal HTML tags or a wall of base64 letters. Root cause: the official editor APIs (TinyMCE `tinymce.activeEditor.setContent` / UEditor `UE.getEditor().setContent` / CKEditor `setData`) were probed **inside the editor iframe**, but those libraries live in the **parent page**, so every probe silently failed and the code fell back to plain-text insertion. Probing now runs in the parent scope first, falls back to the frame, then to a real `text/html` clipboard paste — verified against live TinyMCE / UEditor / CKEditor fixtures (`tools/test-garbled.js`, `tools/test-img-pipeline.js`)
+- **Body images now really transfer**: a two-stage image pipeline — `extractImages` converts every `<img>` (local `/materials/`, remote `https://`, or base64 `data:`) into a real downloaded file plus a `[data-ffimg]` placeholder paragraph, then `insertImagesAtMarkers` pastes each file through the platform editor’s own upload channel. No base64 blob or local path ever reaches a platform draft again; images that the editor cannot accept stay as clearly marked placeholders with a warning
+- **Data collection handles the login wall**: `stats.collect` now detects a login wall and waits for you to finish logging in (same DOM-state polling as publishing), then reloads and re-collects, instead of returning "not logged in" immediately. Data-center URLs updated (Juejin creator center, cnblogs admin, new cloud platforms)
+- **Cloud platforms keep you logged in**: Aliyun / Tencent Cloud / Huawei Cloud no longer forget your login after the app exits. The login state is now captured with `storageState` right after login completes and re-injected on every browser launch, because Chromium only persists cookies on a graceful exit and a force-killed window lost them
+- **New platform: 知识星球 (zsxq)** — 60 platforms in total
 
 > Older release notes: [GitHub Releases](https://github.com/xingguangYan/freeflow/releases).
 

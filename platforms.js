@@ -761,6 +761,20 @@ module.exports.push(
     note: '开源中国博客编辑器。'
   },
   {
+    id: 'zsxq', name: '知识星球', region: 'cn', group: '图文', color: '#2f7dc1',
+    titleMax: 100, experimental: true,
+    loginUrl: 'https://wx.zsxq.com/',
+    loggedInUrl: /wx\.zsxq\.com/,
+    loginCookies: [],
+    editorUrls: ['https://wx.zsxq.com/', 'https://wx.zsxq.com/post-form'],
+    loginSuccessSelectors: ['[contenteditable="true"]', 'textarea', 'button:has-text("发布")'],
+    titleSelectors: ['input[placeholder*="标题"]', 'textarea[placeholder*="标题"]', 'input[name="title"]'],
+    contentSelectors: ['.ProseMirror', '.ql-editor', '[contenteditable="true"]', 'textarea'],
+    publishTexts: ['发布', '发表'],
+    contentType: 'richtext', noCoverUpload: true,
+    note: '知识星球网页版发布入口；需登录星球后进入发布页，实验性支持。'
+  },
+  {
     id: 'infoq', name: 'InfoQ', region: 'cn', group: '图文', color: '#0f2b46',
     titleMax: 100, experimental: true,
     loginUrl: 'https://www.infoq.cn/',

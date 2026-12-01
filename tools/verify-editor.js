@@ -80,7 +80,7 @@ await page.click('.nav-item[data-view="publish"]');
   // 预览
   await page.click('#btnPubAll');
   await page.waitForTimeout(150);
-  await page.click('#btnPublish');
+  await page.click('#btnPublishNow');
   await page.waitForTimeout(300);
   const modalVisible = await page.$eval('#previewModal', el => getComputedStyle(el).display === 'flex');
   const pvTitle = await page.$eval('#previewBody', el => el.innerText.slice(0, 12));
@@ -93,7 +93,7 @@ await page.click('.nav-item[data-view="publish"]');
   console.log('4. cancel closes:', closed ? 'OK' : 'FAIL');
   await page.route('**/api/tasks', r => r.abort());
   page.on('dialog', d => d.accept());
-  await page.click('#btnPublish');
+  await page.click('#btnPublishNow');
   await page.waitForTimeout(300);
   await page.click('#previewConfirm');
   await page.waitForTimeout(300);

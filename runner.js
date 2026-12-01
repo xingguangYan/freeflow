@@ -190,9 +190,22 @@ async function publishToAccount(account, article, coverPath) {
   try {
     const artMode = article.mode || 'richtext';
    contentHtml = artMode === 'markdown' ? auto.mdToHtml(article.content) : article.content;
-    contentHtml = auto.inlineLocalImages(contentHtml);
+    // 正文图片落位第1阶段：<img> → [data-ffimg] 标记 + 本地真实文件；不再 base64 内联（乱码根因）
+    const imgExtract = await auto.extractImages(contentHtml).catch(e => { log('', account.id, 'warn', '正文图片提取异常：' + e.message); return null; });
+    if (imgExtract && imgExtract.images.length) {
+      contentHtml = imgExtract.html;
+      log('', account.id, 'info', '正文图片已标记 ' + imgExtract.images.length + ' 张，填充后将通过平台上传通道插入');
+    }
     filledTitle = await auto.fillTitle(cur, platform, article.title);
     filledContent = await auto.fillContent(cur, platform, contentHtml);
+    // 正文图片落位第2阶段：在编辑器标记处逐张粘贴真实图片文件，触发平台图床上传
+    if (filledContent && imgExtract && imgExtract.images.length) {
+      try {
+        const ir = await auto.insertImagesAtMarkers(cur, imgExtract.images, adlog);
+        if (ir.uploaded) log('', account.id, 'info', '平台图床已上传并插入 ' + ir.uploaded + ' 张正文图片');
+        if (ir.kept) log('', account.id, 'warn', ir.kept + ' 张正文图片未能经平台上传（编辑器未接管粘贴图），发布前请手动补图');
+      } catch (e) { log('', account.id, 'warn', '正文图片插入异常：' + e.message); }
+    }
     if (filledContent) {
       try {
         const imgFix = await auto.fixImageLinks(cur);
