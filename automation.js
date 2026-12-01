@@ -108,10 +108,14 @@ async function launch(accountId) {
       const forceChrome = process.env.FREEFLOW_BROWSER === 'chrome';
       const wantBundled = forceChrome ? forceBundledRetry : true;
       if (!wantBundled) {
-        return await chromium.launchPersistentContext(dir, { ...opts, channel: 'chrome' });
+        const ctx = await chromium.launchPersistentContext(dir, { ...opts, channel: 'chrome' });
+        await restoreLoginState(ctx, dir);
+        return ctx;
       }
       // 剩下交给 playwright 自己解析注册表里已下载的 chromium；没下载会抛出带安装提示的错误
-      return await chromium.launchPersistentContext(dir, opts);
+      const ctx = await chromium.launchPersistentContext(dir, opts);
+      await restoreLoginState(ctx, dir);
+      return ctx;
     } catch (e) {
       lastErr = e;
       if (/not found|install (chrome|chromium)|Executable path|executable doesn't exist/i.test(String(e.message || ''))) forceBundledRetry = true;
@@ -271,6 +275,67 @@ async function waitForPopup(ctx, page, timeout = 5000) {
     await popup.waitForLoadState('domcontentloaded').catch(() => {});
     return popup;
   } catch { return page; }
+}
+
+// 正文图片落位（第 1 阶段）：把 HTML 里的 <img> 统一改成 [data-ffimg] 标记，
+// 并把图片（本地 /materials/、远程 http(s)://、base64 data:）落盘为本地真实文件。
+// 富文本粘贴只带标记（不带 base64/本地路径——那是乱码与裂图根因）；
+// 第 2 阶段由 base.insertImagesAtMarkers 在编辑器里按标记逐张粘贴真实文件，走平台上传通道。
+// 正文图片落位（第 1 阶段）：把 HTML 里的 <img> 替换成 [data-ffimg] 占位段落，
+// 并把图片（本地 /materials/、远程 http(s)://、base64 data:）落盘为本地真实文件。
+// 富文本粘贴只带占位段落（绝不再带 base64/本地路径 src——那是「一串字母乱码」的根因）；
+// 第 2 阶段由 base.insertImagesAtMarkers 在占位处逐张粘贴真实文件，走平台图床上传通道。
+async function extractImages(html) {
+  const srcs = [];
+  String(html || '').replace(/<img([^>]*)src="([^"]+)"([^>]*)>/gi, (m, pre, src) => { srcs.push(src); return m; });
+  if (!srcs.length) return { html: String(html || ''), images: [] };
+  const tmpDir = path.join(MATERIALS, 'ff-img-tmp');
+  try { fs.mkdirSync(tmpDir, { recursive: true }); } catch { /* */ }
+  const files = []; // 下标与 srcs 一致；null = 无法落盘（对应 img 保留原样）
+  for (const src of srcs) {
+    let local = null;
+    try {
+      if (/^\/materials\//.test(src)) {
+        const f = path.join(MATERIALS, path.basename(src.split('?')[0]));
+        if (fs.existsSync(f)) local = f;
+      } else if (/^data:image\//i.test(src)) {
+        const dm = /^data:image\/(png|jpe?g|gif|webp);base64,(.+)$/i.exec(src);
+        if (dm) {
+          const e = dm[1].toLowerCase().replace('jpeg', 'jpg');
+          local = path.join(tmpDir, 'img' + files.length + '.' + e);
+          fs.writeFileSync(local, Buffer.from(dm[2], 'base64'));
+        }
+      } else if (/^https?:\/\//i.test(src)) {
+        const proto = src.startsWith('https') ? require('https') : require('http');
+        local = await new Promise(resolve => {
+          try {
+            const req = proto.get(src, { timeout: 20000 }, r => {
+              if (r.statusCode !== 200 || !/image/i.test(r.headers['content-type'] || '')) return resolve(null);
+              const chunks = [];
+              r.on('data', d => chunks.push(d));
+              r.on('end', () => {
+                const e = String((r.headers['content-type'] || 'image/png').split(';')[0]).split('/')[1].toLowerCase().replace('jpeg', 'jpg').replace('svg+xml', 'png');
+                const f = path.join(tmpDir, 'img' + files.length + '.' + e);
+                try { fs.writeFileSync(f, Buffer.concat(chunks)); resolve(f); } catch { resolve(null); }
+              });
+            });
+            req.on('timeout', () => { req.destroy(); resolve(null); });
+            req.on('error', () => resolve(null));
+          } catch { resolve(null); }
+        });
+      }
+    } catch { local = null; }
+    files.push(local);
+  }
+  // 同步替换：能落盘的换成占位段落（下标即 data-ffimg）；不能的保留原 img（fixImageLinks 兜底）
+  let cursor = 0;
+  const out = String(html || '').replace(/<img([^>]*)src="([^"]+)"([^>]*)>/gi, (m, pre, src) => {
+    const i = cursor++;
+    if (files[i] && src === srcs[i]) return '<p data-ffimg="' + i + '">「图片' + (i + 1) + '，待上传」</p>';
+    return m;
+  });
+  const images = files; // 保留下标对齐：data-ffimg=N ↔ images[N]，null 由插入阶段跳过
+  return { html: out, images, marked: files.filter(Boolean).length };
 }
 
 // ---------- HTML <-> 文本/Markdown ----------
@@ -934,6 +999,24 @@ async function fillTags(page, platform, tags) {
    } catch { return false; }
  }
 
+// 云平台（阿里/腾讯/华为）登录态在 Chromium 强杀（taskkill /F、窗口被 X 掉）时会丢失：
+// cookie 只在优雅退出时落盘。把 storageState 显式存成 JSON，启动时回灌，解决「登陆后没有记忆」。
+async function saveLoginState(ctx, accountId) {
+  try {
+    const st = await ctx.storageState();
+    fs.writeFileSync(path.join(profileDir(accountId), 'state.json'), JSON.stringify(st), 'utf8');
+    return true;
+  } catch { return false; }
+}
+async function restoreLoginState(ctx, dir) {
+  try {
+    const f = path.join(dir, 'state.json');
+    if (!fs.existsSync(f)) return;
+    const st = JSON.parse(fs.readFileSync(f, 'utf8'));
+    if (Array.isArray(st.cookies) && st.cookies.length) await ctx.addCookies(st.cookies);
+  } catch { /* 回灌失败不阻塞发布 */ }
+}
+
 module.exports = {
   launch, profileDir, clickIfAny, waitForPopup, pickVisible, closeCtx,
   pickVisibleIn, waitForEditor, pasteHtml,
@@ -944,6 +1027,9 @@ module.exports = {
  waitForPublishSuccess,
  checkEditorFormatting,
   verifyPublishedContent, failWithScreenshot, pasteImageFile,
+  insertImagesAtMarkers: base.insertImagesAtMarkers,
+  extractImages,
+  saveLoginState,
   fixImageLinks: base.fixImageLinks,
   sanitizeMdImages,
   uploadVideo, uploadMedia, fillDesc, fillTags, GENERIC_DESC, GENERIC_TAGS,

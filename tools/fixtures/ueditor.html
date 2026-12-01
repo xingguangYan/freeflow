@@ -1,0 +1,17 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>baijia-like UEditor</title></head>
+<body>
+<div class="client_components_titleInput"><div contenteditable="true" data-placeholder="输入文章标题" id="title-editor"></div></div>
+<script>
+  // UEditor：UE 库挂在父页面
+  window.UE = {
+    getEditors: function () { return { ueditor_0: window.__inst }; },
+    getEditor: function (id) { return window.__inst; }
+  };
+  window.__inst = {
+    _html: '',
+    setContent: function (h) { this._html = h; document.getElementById('ueditor_0').contentDocument.body.innerHTML = h; },
+    getContent: function () { return document.getElementById('ueditor_0').contentDocument.body.innerHTML; }
+  };
+</script>
+<iframe id="ueditor_0" src="editor-inner.html" style="width:600px;height:300px"></iframe>
+</body></html>

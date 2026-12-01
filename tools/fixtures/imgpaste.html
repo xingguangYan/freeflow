@@ -1,0 +1,12 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>img-paste</title></head>
+<body>
+<script>
+  window.tinymce = {
+    activeEditor: {
+      setContent: function (h) { document.getElementById('editor_ifr').contentDocument.body.innerHTML = h; },
+      getContent: function () { return document.getElementById('editor_ifr').contentDocument.body.innerHTML; }
+    }
+  };
+</script>
+<iframe id="editor_ifr" src="editor-inner.html" style="width:600px;height:300px"></iframe>
+</body></html>

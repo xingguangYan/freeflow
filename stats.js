@@ -13,14 +13,20 @@ const DATA_CENTERS = {
   bilibili: 'https://member.bilibili.com/platform/upload-manager/article',
   bilibili_video: 'https://member.bilibili.com/platform/upload-manager/video',
   weibo: 'https://weibo.com/',
-  jianshu: 'https://www.jianshu.com/',
-  juejin: 'https://juejin.cn/',
-  cnblogs: 'https://www.cnblogs.com/',
+  jianshu: 'https://www.jianshu.com/writer/',
+  juejin: 'https://juejin.cn/creator/center/drafts',
+  cnblogs: 'https://i.cnblogs.com/posts',
   douban: 'https://www.douban.com/',
   segmentfault: 'https://segmentfault.com/',
   xueqiu: 'https://xueqiu.com/',
   tieba: 'https://tieba.baidu.com/index.html',
   xiaohongshu: 'https://creator.xiaohongshu.com/creator/notes',
+  zsxq: 'https://wx.zsxq.com/',
+  aliyun: 'https://developer.aliyun.com/',
+  tencentcloud: 'https://cloud.tencent.com/developer/',
+  huaweicloud: 'https://bbs.huaweicloud.com/blogs/',
+  c51cto: 'https://blog.51cto.com/blogger/publish',
+  oschina: 'https://my.oschina.net/u/admin',
   wechat: 'https://mp.weixin.qq.com/'
 };
 
@@ -137,6 +143,17 @@ async function collect(account) {
   let cap = null;
   try {
     const page = ctx.pages()[0] || await ctx.newPage();
+    // 撞登录墙时等用户在浏览器里登录（与发布流程同一套 DOM 状态轮询，不再盲等 5 秒），登完重新加载采集
+    const auto2 = require('./automation');
+    if (await auto2.hitLoginWall(ctx, p, page)) {
+      const waitLogin = require('./runner').waitForLoginV2 || require('./runner').waitForLogin;
+      const loggedIn = await waitLogin(ctx, page, p, account.id, 5);
+      if (loggedIn) {
+        await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
+        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+        await page.waitForTimeout(3000);
+      }
+    }
     cap = await captureJson(page); // 先挂监听再导航，才能拿到后台首屏接口
     await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => {});
     await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});

@@ -1,0 +1,12 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><title>csdn-like CKEditor</title></head>
+<body>
+<textarea id="txtTitle" placeholder="文章标题"></textarea>
+<script>
+  window.CKEDITOR = { instances: { editor1: {
+    _html: '',
+    setData: function (h) { this._html = h; document.getElementById('cke_wysiwyg_frame').contentDocument.body.innerHTML = h; },
+    getData: function () { return document.getElementById('cke_wysiwyg_frame').contentDocument.body.innerHTML; }
+  } } };
+</script>
+<iframe id="cke_wysiwyg_frame" src="editor-inner.html" class="cke_wysiwyg_frame" style="width:600px;height:300px"></iframe>
+</body></html>

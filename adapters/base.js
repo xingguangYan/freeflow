@@ -95,16 +95,162 @@ async function fillIframeEditor(page, iframeSelector, innerSelectors, html, log)
   let frame = null;
   try { frame = await iframe.contentFrame(); } catch { frame = null; }
   if (!frame) { if (log) log('无法进入 iframe: ' + iframeSelector); return false; }
+  const probe = textOfHtml(html);
+  const head = probe.slice(0, 24);
+  // 策略A：编辑器官方 API（TinyMCE / UEditor / CKEditor）——语义化写入，
+  // 段落/表格/代码块/列表被正确解析，不会把 HTML 标签当字面文本（乱码根因就是 insertText(html)）。
+  // 关键点：tinymce / UE / CKEDITOR 库对象挂在「父页面」而不是编辑器 iframe 里，
+  // 必须先在 page 作用域探测，再在 frame 作用域兜底，否则策略 A 永远不生效。
+  const probeEditorApi = (p) => {
+    const txtOf = (h) => String(h || '').replace(/<[^>]+>/g, '').replace(/&nbsp;/gi, ' ').replace(/\s+/g, '');
+    const okProbe = (t) => { const s = txtOf(t); return p.head ? s.includes(p.head) : s.length >= p.len * 0.5; };
+    // TinyMCE（博客园等）
+    try {
+      if (window.tinymce && window.tinymce.activeEditor && typeof window.tinymce.activeEditor.setContent === 'function') {
+        window.tinymce.activeEditor.setContent(p.html);
+        if (okProbe(window.tinymce.activeEditor.getContent())) return 'tinymce';
+      }
+    } catch { /* */ }
+    // UEditor（百家号 / CSDN / 公众号）
+    try {
+      const U = window.UE;
+      if (U && typeof U.getEditor === 'function') {
+        let inst = null;
+        try { const eds = U.getEditors ? U.getEditors() : null; if (eds) { const kk = Object.keys(eds); if (kk.length) inst = eds[kk[0]]; } } catch { /* */ }
+        if (!inst) { try { inst = U.getEditor('ueditor_0'); } catch { /* */ } }
+        if (inst && typeof inst.setContent === 'function') {
+          inst.setContent(p.html);
+          if (okProbe(inst.getContent ? inst.getContent() : '')) return 'ueditor';
+        }
+      }
+    } catch { /* */ }
+    // CKEditor 4
+    try {
+      if (window.CKEDITOR && window.CKEDITOR.instances) {
+        const kk = Object.keys(window.CKEDITOR.instances);
+        if (kk.length) {
+          const ed = window.CKEDITOR.instances[kk[0 ]];
+          if (ed && typeof ed.setData === 'function') { ed.setData(p.html); if (okProbe(ed.getData ? ed.getData() : '')) return 'ckeditor'; }
+        }
+      }
+    } catch { /* */ }
+    return null;
+  };
+  try {
+    let how = await page.evaluate(probeEditorApi, { html, head, len: probe.length }).catch(() => null);
+    if (!how) how = await frame.evaluate(probeEditorApi, { html, head, len: probe.length }).catch(() => null);
+    if (how) { if (log) log('官方编辑器 API 注入成功：' + how); return true; }
+    if (log) log('官方 API 不可用或校验未过，降级剪贴板粘贴');
+  } catch { /* 跨域/瞬时失败 */ }
+  // 策略B：剪贴板真实粘贴 text/html（insertText 是纯文本，HTML 标签会被当字面量插入——乱码）
   for (const s of innerSelectors) {
     const loc = frame.locator(s).first();
     if (!(await loc.count().catch(() => 0))) continue;
-    const ok = await replaceText(page, loc, html, log);
-    if (ok) { if (log) log('iframe 注入成功: ' + iframeSelector + ' -> ' + s); return true; }
+    const ok = await pasteRichInFrame(page, frame, loc, html, probe, log);
+    if (ok) { if (log) log('iframe 剪贴板粘贴成功: ' + iframeSelector + ' -> ' + s); return true; }
   }
+  // 策略C：直接 innerHTML 赋值并派发 input 事件（兜底）
+  for (const s of innerSelectors) {
+    const loc = frame.locator(s).first();
+    if (!(await loc.count().catch(() => 0))) continue;
+    try {
+      await loc.evaluate((el, h) => { el.innerHTML = h; el.dispatchEvent(new Event('input', { bubbles: true })); }, html).catch(() => {});
+      await page.waitForTimeout(400);
+      const got = await frame.evaluate(() => (document.body && document.body.innerText || '').replace(/\s+/g, '')).catch(() => '');
+      if (head && got.includes(head)) { if (log) log('iframe innerHTML 注入成功: ' + s); return true; }
+    } catch { /* */ }
+  }
+  if (log) log('iframe 富文本注入全部失败（已尝试 官方API/剪贴板/innerHTML）');
   return false;
 }
-module.exports.replaceText = replaceText;
 module.exports.fillIframeEditor = fillIframeEditor;
+
+// 把 HTML 压成纯文本探测串（去标签/实体/空白），用于填充后校验是否真的写进去
+function textOfHtml(html) {
+  return String(html || '').replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+    .replace(/\s+/g, '').trim();
+}
+module.exports.textOfHtml = textOfHtml;
+
+// 在 iframe 内做剪贴板富文本粘贴：聚焦 → 全选清空 → 写 text/html 到剪贴板 → Ctrl+V
+async function pasteRichInFrame(page, frame, loc, html, probe, log) {
+  try {
+    await loc.click({ timeout: 4000 }).catch(() => {});
+    await loc.evaluate(el => { el.focus(); }).catch(() => {});
+    await page.keyboard.press('Control+A').catch(() => {});
+    await page.keyboard.press('Delete').catch(() => {});
+    const okClip = await page.evaluate(async ({ html, text }) => {
+      try {
+        const item = new ClipboardItem({
+          'text/html': new Blob([html], { type: 'text/html' }),
+          'text/plain': new Blob([text], { type: 'text/plain' })
+        });
+        await navigator.clipboard.write([item]);
+        return true;
+      } catch { return false; }
+    }, { html, text: probe });
+    if (!okClip) { if (log) log('iframe 内写剪贴板失败'); return false; }
+    await page.keyboard.press('Control+V').catch(() => {});
+    await page.waitForTimeout(900);
+    const got = await frame.evaluate(() => (document.body && document.body.innerText || '').replace(/\s+/g, '')).catch(() => '');
+    return !!(probe && got.includes(probe.slice(0, 20)));
+  } catch { return false; }
+}
+module.exports.pasteRichInFrame = pasteRichInFrame;
+
+// 正文图片落位：在 [data-ffimg] 占位段落处，把本地图片通过平台编辑器自己的粘贴上传通道插进去。
+// 绝不用 base64/data:（那是「一串字母乱码」的根因），也不留本地 /materials/ 路径（平台侧必裂图）。
+async function insertImagesAtMarkers(page, images, log) {
+  const out = { uploaded: 0, kept: 0 };
+  if (!images || !images.length) return out;
+  const scopes = [page];
+  try { for (const f of page.frames()) if (f !== page.mainFrame()) scopes.push(f); } catch { /* */ }
+  for (const scope of scopes) {
+    let markers = [];
+    try { markers = await scope.$$('[data-ffimg]'); } catch { /* 跨域 frame */ }
+    for (const m of markers) {
+      let idx = -1;
+      try { idx = parseInt(String(await m.getAttribute('data-ffimg')), 10); } catch { /* */ }
+      const img = Number.isInteger(idx) ? images[idx] : null;
+      if (!img) continue;
+      try {
+        await m.scrollIntoViewIfNeeded().catch(() => {});
+        await m.click({ timeout: 4000 }).catch(() => {});
+        const buf = await fs.promises.readFile(img);
+        const ext = path.extname(img).toLowerCase().replace('.', '');
+        const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : (ext === 'png' ? 'image/png' : (ext === 'gif' ? 'image/gif' : (ext === 'webp' ? 'image/webp' : 'image/png')));
+        const b64 = buf.toString('base64');
+        const wrote = await page.evaluate(async ({ b64, mime }) => {
+          try {
+            const bin = atob(b64);
+            const arr = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+            const blob = new Blob([arr], { type: mime });
+            const item = new ClipboardItem({ [mime]: blob });
+            await navigator.clipboard.write([item]);
+            return true;
+          } catch { return false; }
+        }, { b64, mime }).catch(() => false);
+        if (!wrote) { out.kept++; if (log) log('图片写剪贴板失败，保留占位：' + path.basename(img)); continue; }
+        await page.keyboard.press('Control+V').catch(() => {});
+        await page.waitForTimeout(1600); // 给平台上传留时间
+        // 只有 frame 里确实新增了平台可解析的 img（src 非 data:/本地），才移除占位
+        const placed = await scope.evaluate(() => {
+          const imgs = [...document.querySelectorAll('img')];
+          return imgs.filter(i => !/^(data:|\/materials\/|file:)/i.test(String(i.getAttribute('src') || ''))).length;
+        }).catch(() => 0);
+        if (placed > 0) {
+          await m.evaluate(el => { try { el.remove(); } catch { /* */ } }).catch(() => {});
+          out.uploaded++;
+          if (log) log('图片已通过编辑器上传并插入：' + path.basename(img));
+        } else { out.kept++; if (log) log('编辑器未接管粘贴图片，保留占位：' + path.basename(img)); }
+      } catch { out.kept++; /* 单张失败不影响其它 */ }
+    }
+  }
+  return out;
+}
+module.exports.insertImagesAtMarkers = insertImagesAtMarkers;
 
 // 富文本粘贴：把 HTML 放进剪贴板后在目标编辑器内 Ctrl+V（CKEditor/TinyMCE/UEditor 都认）
 async function pasteRich(page, loc, html, text, log) {
